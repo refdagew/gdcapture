@@ -21,8 +21,13 @@
     input { min-width: 0; flex: 1; color: white; background: #0d1426; border: 1px solid #344361; }
     .status { padding: 12px 14px; border-radius: 10px; background: #0d1426; color: #cbd5e1; overflow-wrap: anywhere; }
     .room { font: 700 20px ui-monospace, monospace; letter-spacing: .12em; color: #a5b4fc; }
-    video, canvas { width: 100%; aspect-ratio: 16/9; background: #05070d; border-radius: 12px; margin-top: 16px; }
-    video:fullscreen, canvas:fullscreen { width: 100vw; height: 100vh; max-width: 100vw; max-height: 100vh; aspect-ratio: auto; object-fit: contain; margin: 0; border-radius: 0; background: #000; }
+    .viewer-stage { position: relative; width: 100%; margin-top: 16px; background: #05070d; border-radius: 12px; overflow: hidden; }
+    video, canvas { display: block; width: 100%; aspect-ratio: 16/9; background: #05070d; margin: 0; object-fit: contain; }
+    .viewer-stage.maximized { position: fixed; inset: 12px; z-index: 9999; width: auto; height: auto; margin: 0; border: 1px solid #526080; box-shadow: 0 20px 80px #000c; display: grid; place-items: center; }
+    .viewer-stage.maximized video, .viewer-stage.maximized canvas { width: 100%; height: 100%; max-height: 100%; aspect-ratio: auto; object-fit: contain; }
+    .viewer-stage.maximized .play-overlay { position: absolute; }
+    .play-overlay { position: absolute; inset: 0; display: grid; place-items: center; background: #0008; }
+    .play-overlay.hidden { display: none; }
     .media-controls { display: flex; justify-content: flex-end; margin-top: 8px; }
     .hidden { display: none; }
     footer { margin-top: 20px; color: #8190ad; font-size: 12px; }
@@ -31,7 +36,8 @@
 <body>
 <main>
   <h1>GDCapture</h1>
-  <p>Lightweight Geometry Dash streaming. Create a room on the streaming Mac, then share its code with a friend.</p>
+  <p>Capture Geometry Dash on Windows and watch live from another browser. Create a room, connect the local capture server, and share the room code.</p>
+  <p class="muted">Project source and releases: <a href="https://github.com/refdagew/gdcapture" target="_blank" rel="noopener">GitHub repository</a>.</p>
 
   <section>
     <h2>Stream from this Mac</h2>
@@ -56,10 +62,13 @@
   </section>
 
   <div id="status" class="status" role="status" aria-live="polite">Connecting to Firebase…</div>
-  <video id="video" autoplay playsinline controls class="hidden"></video>
-  <canvas id="preview" width="640" height="360" class="hidden" aria-label="Live Geometry Dash preview"></canvas>
-  <div class="media-controls"><button id="fullscreen" class="secondary" type="button">Fullscreen</button></div>
-  <footer>GDCapture is in early development. Room coordination is enabled; live media playback will arrive in a later milestone.</footer>
+  <div id="viewerStage" class="viewer-stage">
+    <video id="video" autoplay muted playsinline webkit-playsinline controls class="hidden"></video>
+    <canvas id="preview" width="640" height="360" class="hidden" aria-label="Live Geometry Dash preview"></canvas>
+    <div id="playOverlay" class="play-overlay hidden"><button id="playVideo" type="button">Play stream</button></div>
+  </div>
+  <div class="media-controls"><button id="fullscreen" class="secondary" type="button">Maximize</button></div>
+  <footer>GDCapture is an open-source Geometry Dash capture and browser-streaming project. Visit <a href="https://gd-capture.web.app" target="_blank" rel="noopener">gd-capture.web.app</a> or explore the <a href="https://github.com/refdagew/gdcapture" target="_blank" rel="noopener">source code</a>.</footer>
 </main>
 
 <script type="module">
@@ -101,18 +110,25 @@
 
   function status(message) { $("status").textContent = message; }
 
-  $("fullscreen").addEventListener("click", async () => {
-    const target = $("video").classList.contains("hidden") ? preview : $("video");
+  function setViewerMaximized(maximized) {
+    $("viewerStage").classList.toggle("maximized", maximized);
+    $("fullscreen").textContent = maximized ? "Restore" : "Maximize";
+  }
+  $("fullscreen").addEventListener("click", () => {
+    setViewerMaximized(!$("viewerStage").classList.contains("maximized"));
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && $("viewerStage").classList.contains("maximized")) {
+      setViewerMaximized(false);
+    }
+  });
+  $("playVideo").addEventListener("click", async () => {
     try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
-      } else if (target.requestFullscreen) {
-        await target.requestFullscreen();
-      } else {
-        status("Fullscreen is not supported by this browser.");
-      }
+      await $("video").play();
+      $("playOverlay").classList.add("hidden");
+      status("Playing live stream.");
     } catch (error) {
-      status("Could not enter fullscreen: " + error.message);
+      status("Video playback could not start: " + error.message);
     }
   });
   function makeRoomCode() {
@@ -331,6 +347,17 @@
   }
 
   function configurePeerConnection(pc, roomId, role) {
+    pc.oniceconnectionstatechange = () => {
+      console.info("[GDCapture] ICE state:", pc.iceConnectionState);
+      if (pc.iceConnectionState === "failed") {
+        console.warn("[GDCapture] ICE failed. Candidate pair stats:", pc.getStats().then(stats => {
+          for (const report of stats.values()) {
+            if (report.type === "candidate-pair" && (report.selected || report.nominated)) console.warn(report);
+          }
+        }));
+      }
+    };
+    pc.onicegatheringstatechange = () => console.info("[GDCapture] ICE gathering:", pc.iceGatheringState);
     pc.onicecandidate = (event) => {
       if (event.candidate) {
         publishIceCandidate(roomId, role, event.candidate)
@@ -340,8 +367,8 @@
     pc.onconnectionstatechange = () => {
       const state = pc.connectionState;
       if (state === "connected") status("Peer-to-peer video connected.");
-      else if (state === "failed") status("Direct connection failed. This network may require a TURN relay.");
-      else if (state === "disconnected") status("Peer-to-peer connection interrupted.");
+      else if (state === "failed") status("WebRTC could not establish a peer connection. A TURN relay may be needed on this network; check ICE diagnostics in the browser console.");
+      else if (state === "disconnected") status("WebRTC connection interrupted; attempting to recover…");
       else if (state === "closed") status("Peer-to-peer connection closed.");
     };
     listenForIceCandidates(roomId, role, pc);
@@ -392,12 +419,26 @@
     seenIceCandidates.clear();
     configurePeerConnection(pc, roomId, "viewer");
 
-    pc.ontrack = (event) => {
+    pc.ontrack = async (event) => {
       const video = $("video");
-      video.srcObject = event.streams[0];
+      const incomingStream = event.streams && event.streams[0]
+        ? event.streams[0]
+        : new MediaStream([event.track]);
+      video.srcObject = incomingStream;
+      video.autoplay = true;
       video.muted = true;
+      video.playsInline = true;
+      video.setAttribute("playsinline", "");
+      video.setAttribute("webkit-playsinline", "");
       video.classList.remove("hidden");
-      video.play().catch(() => status("Press play on the video to begin watching."));
+      $("playOverlay").classList.remove("hidden");
+      try {
+        await video.play();
+        $("playOverlay").classList.add("hidden");
+        status("Live video received and playing.");
+      } catch (error) {
+        status("Stream connected. Tap Play stream if video does not start automatically.");
+      }
     };
 
     try {
@@ -421,6 +462,9 @@
     if (stopCandidateListener) stopCandidateListener();
     stopCandidateListener = null;
     if (peerConnection) peerConnection.close();
+    $("video").srcObject = null;
+    $("video").classList.add("hidden");
+    $("playOverlay").classList.add("hidden");
     peerConnection = null;
     if (localCanvasStream) localCanvasStream.getTracks().forEach((track) => track.stop());
     localCanvasStream = null;
