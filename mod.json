@@ -7,7 +7,7 @@
   "name": "GDCapture",
   "version": "0.1.0",
   "developer": "refdagew",
-  "description": "A lightweight Geometry Dash capture and streaming mod.",
+  "description": "Captures Geometry Dash gameplay for browser-based live streaming.",
   "repository": "https://github.com/refdagew/gdcapture",
   "dependencies": {}
 }
