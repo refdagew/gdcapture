@@ -19,7 +19,7 @@ using namespace geode::prelude;
 namespace {
     constexpr int TARGET_WIDTH = 640;
     constexpr int TARGET_HEIGHT = 360;
-    constexpr auto CAPTURE_INTERVAL = std::chrono::milliseconds(200);
+    constexpr auto CAPTURE_INTERVAL = std::chrono::duration<double>(1.0 / 60.0);
 
     std::chrono::steady_clock::time_point g_lastCapture{};
     std::atomic<bool> g_firstFrameSent = false;
