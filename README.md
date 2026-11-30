@@ -38,10 +38,10 @@ python3 server/server.py
 
 The server listens only on `127.0.0.1`: browser WebSocket on port `8765`, and a local HTTP handshake endpoint for the Geode mod on port `8766`. Open the hosted GDCapture page on the same Mac, click **Connect local server**, and look for **WebSocket round-trip successful**. Start Geometry Dash with the updated Geode mod installed; the server terminal should print `GEODE MOD CONNECTED`. Stop the server with Ctrl+C.
 
-This is a connectivity test only. It does not capture Geometry Dash frames or stream video yet.
+This now receives live RGBA frames from the Geode mod at up to 5 FPS, downscaled to a maximum of 640×360. The hosted page polls the local server and displays a preview on the same Mac. Frames are currently uncompressed and stay on the local machine.
 
 ## Current development status
 
-The first mod milestone is a loadable Geode skeleton. The web page currently supports anonymous Firebase sign-in, creating/joining a room, and testing a connection to the planned local WebSocket server at `ws://127.0.0.1:8765`.
+The current mod hooks `CCDirector::drawScene`, reads the OpenGL framebuffer, downsizes it, and posts raw RGBA frames to the local Mac server. The web page displays those frames as a local preview. Firebase room creation/joining and the WebSocket connectivity test remain available.
 
-**Live capture, local server implementation, WebRTC negotiation, and playback are not implemented yet.** The page labels these limitations rather than pretending a stream is already working.
+**Not implemented yet:** audio capture, frame compression, WebRTC negotiation, and streaming to remote viewers. The current preview is local to the Mac running Geometry Dash.
