@@ -24,6 +24,7 @@ namespace {
     std::chrono::steady_clock::time_point g_lastCapture{};
     std::atomic<bool> g_firstFrameSent = false;
     std::atomic<bool> g_frameErrorLogged = false;
+    std::atomic<bool> g_uploadInFlight = false;
 
     void captureFrame() {
         const auto now = std::chrono::steady_clock::now();
@@ -46,11 +47,14 @@ namespace {
         std::vector<std::uint8_t> source(
             static_cast<std::size_t>(sourceWidth) * sourceHeight * 4
         );
+        GLint previousPackAlignment = 4;
+        glGetIntegerv(GL_PACK_ALIGNMENT, &previousPackAlignment);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
         glReadPixels(
             viewport[0], viewport[1], sourceWidth, sourceHeight,
             GL_RGBA, GL_UNSIGNED_BYTE, source.data()
         );
+        glPixelStorei(GL_PACK_ALIGNMENT, previousPackAlignment);
         if (glGetError() != GL_NO_ERROR) {
             if (!g_frameErrorLogged.exchange(true)) {
                 log::warn("GDCapture could not read the OpenGL framebuffer.");
@@ -77,6 +81,10 @@ namespace {
             }
         }
 
+        if (g_uploadInFlight.exchange(true)) {
+            return;
+        }
+
         auto request = web::WebRequest();
         request.header("Content-Type", "application/octet-stream");
         request.header("X-Frame-Width", std::to_string(outputWidth));
@@ -89,6 +97,7 @@ namespace {
         async::spawn(
             request.post("http://127.0.0.1:8766/frame"),
             [](web::WebResponse response) {
+                g_uploadInFlight.store(false);
                 if (response.ok()) {
                     if (!g_firstFrameSent.exchange(true)) {
                         log::info("GDCapture sent its first game frame to the local server.");
