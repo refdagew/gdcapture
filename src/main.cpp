@@ -5,7 +5,7 @@
 using namespace geode::prelude;
 
 $on_mod(Loaded) {
-    log::info("GDCapture {} loaded.", Mod::get()->getVersion().toString());
+    log::info("GDCapture loaded.");
 
     auto request = web::WebRequest();
     request.header("Content-Type", "application/json");
