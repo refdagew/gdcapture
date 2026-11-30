@@ -1,6 +1,6 @@
 #define NOMINMAX
 #include <Geode/Geode.hpp>
-#include <Geode/modify/CCDirector.hpp>
+#include <Geode/modify/CCEGLView.hpp>
 #include <Geode/utils/web.hpp>
 #include <Geode/utils/async.hpp>
 
@@ -101,10 +101,11 @@ namespace {
     }
 }
 
-class $modify(GDCaptureDirector, cocos2d::CCDirector) {
-    void drawScene() {
-        CCDirector::drawScene();
+class $modify(GDCaptureEGLView, cocos2d::CCEGLView) {
+    void swapBuffers() {
+        // Capture the completed back buffer before the game presents it.
         captureFrame();
+        CCEGLView::swapBuffers();
     }
 };
 
