@@ -63,7 +63,7 @@
   import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
   import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
   import {
-    getFirestore, collection, doc, getDoc, setDoc, updateDoc,
+    getFirestore, collection, doc, getDoc, setDoc, updateDoc, addDoc,
     onSnapshot, serverTimestamp
   } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
 
@@ -86,6 +86,12 @@
   let stopRoomListener = null;
   let framePollTimer = null;
   let framePollErrorShown = false;
+  let peerConnection = null;
+  let localCanvasStream = null;
+  let localPeerRole = null;
+  let stopCandidateListener = null;
+  let pendingIceCandidates = [];
+  const seenIceCandidates = new Set();
   const preview = $("preview");
   const previewContext = preview.getContext("2d", { alpha: false });
 
@@ -164,6 +170,11 @@
         framePollErrorShown = false;
         pollLocalFrame();
         framePollTimer = setInterval(pollLocalFrame, 200);
+        if (currentRoomId) {
+          getDoc(doc(db, "rooms", currentRoomId)).then((snapshot) => {
+            if (snapshot.exists() && snapshot.data().viewerUid) startHostPeer(currentRoomId);
+          }).catch((error) => status("Room check failed: " + error.message));
+        }
       };
       localSocket.onmessage = (event) => {
         if (typeof event.data === "string") {
@@ -229,13 +240,172 @@
     }
   }
 
+  async function publishIceCandidate(roomId, role, candidate) {
+    await addDoc(collection(db, "rooms", roomId, "candidates"), {
+      from: role,
+      candidate: candidate.toJSON(),
+      createdAt: serverTimestamp()
+    });
+  }
+
+  function listenForIceCandidates(roomId, role, pc) {
+    stopCandidateListener = onSnapshot(
+      collection(db, "rooms", roomId, "candidates"),
+      (snapshot) => {
+        snapshot.docChanges().forEach((change) => {
+          if (change.type !== "added" || seenIceCandidates.has(change.doc.id)) return;
+          seenIceCandidates.add(change.doc.id);
+          const data = change.doc.data();
+          if (data.from === role || !data.candidate) return;
+          const candidate = new RTCIceCandidate(data.candidate);
+          if (pc.remoteDescription) {
+            pc.addIceCandidate(candidate).catch((error) => status("ICE candidate error: " + error.message));
+          } else {
+            pendingIceCandidates.push(candidate);
+          }
+        });
+      },
+      (error) => status("ICE signaling error: " + error.message)
+    );
+  }
+
+  async function applyPendingIceCandidates(pc) {
+    const queued = pendingIceCandidates;
+    pendingIceCandidates = [];
+    for (const candidate of queued) {
+      await pc.addIceCandidate(candidate);
+    }
+  }
+
+  function configurePeerConnection(pc, roomId, role) {
+    pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        publishIceCandidate(roomId, role, event.candidate)
+          .catch((error) => status("Could not send ICE candidate: " + error.message));
+      }
+    };
+    pc.onconnectionstatechange = () => {
+      const state = pc.connectionState;
+      if (state === "connected") status("Peer-to-peer video connected.");
+      else if (state === "failed") status("Direct connection failed. This network may require a TURN relay.");
+      else if (state === "disconnected") status("Peer-to-peer connection interrupted.");
+      else if (state === "closed") status("Peer-to-peer connection closed.");
+    };
+    listenForIceCandidates(roomId, role, pc);
+  }
+
+  async function startHostPeer(roomId) {
+    if (peerConnection || !localSocket || localSocket.readyState !== WebSocket.OPEN) return;
+    if (!preview.captureStream) {
+      status("This browser does not support canvas video capture.");
+      return;
+    }
+
+    const pc = new RTCPeerConnection({
+      iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+    });
+    peerConnection = pc;
+    localPeerRole = "host";
+    pendingIceCandidates = [];
+    seenIceCandidates.clear();
+    configurePeerConnection(pc, roomId, "host");
+
+    localCanvasStream = preview.captureStream(5);
+    localCanvasStream.getTracks().forEach((track) => pc.addTrack(track, localCanvasStream));
+
+    try {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await updateDoc(doc(db, "rooms", roomId), {
+        offer: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
+        status: "connecting",
+        updatedAt: serverTimestamp()
+      });
+      status("Viewer joined. Sending peer-to-peer video offer…");
+    } catch (error) {
+      status("Could not start video stream: " + error.message);
+      closePeerConnection();
+    }
+  }
+
+  async function startViewerPeer(roomId, offer) {
+    if (peerConnection) return;
+    const pc = new RTCPeerConnection({
+      iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
+    });
+    peerConnection = pc;
+    localPeerRole = "viewer";
+    pendingIceCandidates = [];
+    seenIceCandidates.clear();
+    configurePeerConnection(pc, roomId, "viewer");
+
+    pc.ontrack = (event) => {
+      const video = $("video");
+      video.srcObject = event.streams[0];
+      video.muted = true;
+      video.classList.remove("hidden");
+      video.play().catch(() => status("Press play on the video to begin watching."));
+    };
+
+    try {
+      await pc.setRemoteDescription(new RTCSessionDescription(offer));
+      await applyPendingIceCandidates(pc);
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await updateDoc(doc(db, "rooms", roomId), {
+        answer: { type: pc.localDescription.type, sdp: pc.localDescription.sdp },
+        status: "connecting",
+        updatedAt: serverTimestamp()
+      });
+      status("Joining peer-to-peer video…");
+    } catch (error) {
+      status("Could not answer video offer: " + error.message);
+      closePeerConnection();
+    }
+  }
+
+  function closePeerConnection() {
+    if (stopCandidateListener) stopCandidateListener();
+    stopCandidateListener = null;
+    if (peerConnection) peerConnection.close();
+    peerConnection = null;
+    if (localCanvasStream) localCanvasStream.getTracks().forEach((track) => track.stop());
+    localCanvasStream = null;
+    pendingIceCandidates = [];
+    seenIceCandidates.clear();
+  }
+
   function watchRoom(roomId) {
     if (stopRoomListener) stopRoomListener();
-    stopRoomListener = onSnapshot(doc(db, "rooms", roomId), (snapshot) => {
+    stopRoomListener = onSnapshot(doc(db, "rooms", roomId), async (snapshot) => {
       if (!snapshot.exists()) return status("This room was closed.");
       const room = snapshot.data();
-      if (room.viewerUid) status("Room " + roomId + " has a viewer connected. WebRTC negotiation is the next implementation step.");
-      else status("Room " + roomId + " is waiting for a viewer.");
+      const uid = auth.currentUser && auth.currentUser.uid;
+
+      if (room.hostUid === uid) {
+        if (room.viewerUid && !peerConnection) {
+          if (localSocket && localSocket.readyState === WebSocket.OPEN) {
+            await startHostPeer(roomId);
+          } else {
+            status("A viewer joined. Connect the local server to start streaming.");
+          }
+        }
+        if (room.answer && peerConnection && localPeerRole === "host" && !peerConnection.remoteDescription) {
+          try {
+            await peerConnection.setRemoteDescription(new RTCSessionDescription(room.answer));
+            await applyPendingIceCandidates(peerConnection);
+          } catch (error) {
+            status("Could not apply viewer answer: " + error.message);
+          }
+        }
+        if (!room.viewerUid) status("Room " + roomId + " is waiting for a viewer.");
+      } else if (room.viewerUid === uid) {
+        if (room.offer && !peerConnection) {
+          await startViewerPeer(roomId, room.offer);
+        } else if (!room.offer) {
+          status("Joined room " + roomId + ". Waiting for the host to start streaming.");
+        }
+      }
     }, (error) => status("Room listener error: " + error.message));
   }
 
@@ -243,6 +413,7 @@
     if (localSocket) localSocket.close();
     if (framePollTimer) clearInterval(framePollTimer);
     if (stopRoomListener) stopRoomListener();
+    closePeerConnection();
   });
 </script>
 </body>
