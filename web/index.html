@@ -21,7 +21,7 @@
     input { min-width: 0; flex: 1; color: white; background: #0d1426; border: 1px solid #344361; }
     .status { padding: 12px 14px; border-radius: 10px; background: #0d1426; color: #cbd5e1; overflow-wrap: anywhere; }
     .room { font: 700 20px ui-monospace, monospace; letter-spacing: .12em; color: #a5b4fc; }
-    video { width: 100%; aspect-ratio: 16/9; background: #05070d; border-radius: 12px; margin-top: 16px; }
+    video, canvas { width: 100%; aspect-ratio: 16/9; background: #05070d; border-radius: 12px; margin-top: 16px; }
     .hidden { display: none; }
     footer { margin-top: 20px; color: #8190ad; font-size: 12px; }
   </style>
@@ -54,7 +54,7 @@
   </section>
 
   <div id="status" class="status" role="status" aria-live="polite">Connecting to Firebase…</div>
-  <video id="video" autoplay playsinline controls class="hidden"></video>
+  <video id="video" autoplay playsinline controls class="hidden"></video>\n  <canvas id="preview" width="640" height="360" class="hidden" aria-label="Live Geometry Dash preview"></canvas>
   <footer>GDCapture is in early development. Room coordination is enabled; live media playback will arrive in a later milestone.</footer>
 </main>
 
@@ -82,7 +82,7 @@
   const $ = (id) => document.getElementById(id);
   let currentRoomId = null;
   let localSocket = null;
-  let stopRoomListener = null;
+  let stopRoomListener = null;\n  let framePollTimer = null;\n  let framePollErrorShown = false;\n  const preview = $("preview");\n  const previewContext = preview.getContext("2d", { alpha: false });
 
   function status(message) { $("status").textContent = message; }
   function makeRoomCode() {
@@ -184,6 +184,39 @@
       status("Local connection failed: " + error.message);
     }
   });
+
+
+  async function pollLocalFrame() {
+    try {
+      const response = await fetch("http://127.0.0.1:8766/frame", { cache: "no-store" });
+      if (response.status === 204) return;
+      if (!response.ok) throw new Error("Frame endpoint returned HTTP " + response.status);
+
+      const width = Number(response.headers.get("X-Frame-Width"));
+      const height = Number(response.headers.get("X-Frame-Height"));
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      if (!width || !height || bytes.length !== width * height * 4) return;
+
+      preview.width = width;
+      preview.height = height;
+      const image = previewContext.createImageData(width, height);
+      const rowBytes = width * 4;
+      for (let y = 0; y < height; y++) {
+        const sourceStart = (height - 1 - y) * rowBytes;
+        image.data.set(bytes.subarray(sourceStart, sourceStart + rowBytes), y * rowBytes);
+      }
+      previewContext.putImageData(image, 0, 0);
+      preview.classList.remove("hidden");
+      if (!framePollErrorShown) {
+        status("Live local game preview is running (" + width + "×" + height + ").");
+      }
+    } catch (error) {
+      if (!framePollErrorShown) {
+        framePollErrorShown = true;
+        status("Local frame preview unavailable: " + error.message);
+      }
+    }
+  }
 
   function watchRoom(roomId) {
     if (stopRoomListener) stopRoomListener();
