@@ -158,8 +158,12 @@
       localSocket.binaryType = "arraybuffer";
       localSocket.onopen = () => {
         $("connectLocal").textContent = "Disconnect local server";
-        status("WebSocket connected. Checking round-trip…");
+        status("WebSocket connected. Waiting for the first game frame…");
         localSocket.send(JSON.stringify({ type: "browser-test", message: "hello from the GDCapture viewer" }));
+        if (framePollTimer) clearInterval(framePollTimer);
+        framePollErrorShown = false;
+        pollLocalFrame();
+        framePollTimer = setInterval(pollLocalFrame, 200);
       };
       localSocket.onmessage = (event) => {
         if (typeof event.data === "string") {
@@ -182,6 +186,8 @@
       };
       localSocket.onerror = () => status("Could not connect to localhost. Start the GDCapture Mac server first.");
       localSocket.onclose = () => {
+        if (framePollTimer) clearInterval(framePollTimer);
+        framePollTimer = null;
         $("connectLocal").textContent = "Connect local server";
         status("Local server disconnected.");
       };
@@ -235,6 +241,7 @@
 
   window.addEventListener("beforeunload", () => {
     if (localSocket) localSocket.close();
+    if (framePollTimer) clearInterval(framePollTimer);
     if (stopRoomListener) stopRoomListener();
   });
 </script>
