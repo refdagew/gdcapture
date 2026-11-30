@@ -1,5 +1,9 @@
 name: Build GDCapture
 
+concurrency:
+  group: gdcapture-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   push:
     branches: [main]
