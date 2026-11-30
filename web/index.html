@@ -153,11 +153,39 @@
     }
   });
 
-  $("connectLocal").addEventListener("click", () => {
+  async function getLoopbackPermissionState() {
+    if (!navigator.permissions?.query) return "prompt";
+    try {
+      const permission = await navigator.permissions.query({ name: "loopback-network" });
+      return permission.state;
+    } catch {
+      // Older browsers may not recognize this permission name.
+      return "prompt";
+    }
+  }
+
+  $("connectLocal").addEventListener("click", async () => {
     if (localSocket && localSocket.readyState === WebSocket.OPEN) {
       localSocket.close();
       return;
     }
+
+    // Chrome requires the first localhost request to be initiated by a user gesture.
+    const permissionState = await getLoopbackPermissionState();
+    if (permissionState === "denied") {
+      status("Local network access is blocked for this site. Open the site settings beside the address bar, set Loopback network access to Allow, reload, and click Connect local server again.");
+      return;
+    }
+    if (permissionState !== "granted") {
+      status("Requesting browser permission to connect to your Mac…");
+      const permissionProbeSucceeded = await pollLocalFrame();
+      const updatedPermissionState = await getLoopbackPermissionState();
+      if (!permissionProbeSucceeded && updatedPermissionState !== "granted") {
+        status("Chrome blocked access to your Mac. Allow Loopback network access for this site in the site settings beside the address bar, then click Connect local server again.");
+        return;
+      }
+    }
+
     status("Connecting to GDCapture Server at ws://127.0.0.1:8765 …");
     try {
       localSocket = new WebSocket("ws://127.0.0.1:8765");
@@ -210,8 +238,11 @@
 
   async function pollLocalFrame() {
     try {
-      const response = await fetch("http://127.0.0.1:8766/frame", { cache: "no-store" });
-      if (response.status === 204) return;
+      const response = await fetch("http://127.0.0.1:8766/frame", {
+        cache: "no-store",
+        targetAddressSpace: "loopback"
+      });
+      if (response.status === 204) return true;
       if (!response.ok) throw new Error("Frame endpoint returned HTTP " + response.status);
 
       const width = Number(response.headers.get("X-Frame-Width"));
@@ -232,11 +263,13 @@
       if (!framePollErrorShown) {
         status("Live local game preview is running (" + width + "×" + height + ").");
       }
+      return true;
     } catch (error) {
       if (!framePollErrorShown) {
         framePollErrorShown = true;
         status("Local frame preview unavailable: " + error.message);
       }
+      return false;
     }
   }
 
