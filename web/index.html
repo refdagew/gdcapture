@@ -107,6 +107,15 @@
   const seenIceCandidates = new Set();
   const preview = $("preview");
   const previewContext = preview.getContext("2d", { alpha: false });
+  // Use independent public STUN operators for better direct-connection coverage.
+  // STUN discovers candidate addresses; it does not relay media like TURN.
+  const PEER_CONFIG = {
+    iceServers: [
+      { urls: "stun:stun.cloudflare.com:3478" },
+      { urls: "stun:stun.l.google.com:19302" }
+    ],
+    iceCandidatePoolSize: 4
+  };
 
   function status(message) { $("status").textContent = message; }
 
@@ -347,17 +356,32 @@
   }
 
   function configurePeerConnection(pc, roomId, role) {
-    pc.oniceconnectionstatechange = () => {
-      console.info("[GDCapture] ICE state:", pc.iceConnectionState);
-      if (pc.iceConnectionState === "failed") {
-        console.warn("[GDCapture] ICE failed. Candidate pair stats:", pc.getStats().then(stats => {
+    pc.oniceconnectionstatechange = async () => {
+      const state = pc.iceConnectionState;
+      console.info("[GDCapture] ICE state:", state);
+      if (state === "failed" || state === "disconnected") {
+        try {
+          const stats = await pc.getStats();
           for (const report of stats.values()) {
-            if (report.type === "candidate-pair" && (report.selected || report.nominated)) console.warn(report);
+            if (report.type === "candidate-pair" && (report.selected || report.nominated)) {
+              const local = stats.get(report.localCandidateId);
+              const remote = stats.get(report.remoteCandidateId);
+              console.warn("[GDCapture] Candidate pair:", {
+                state: report.state,
+                nominated: report.nominated,
+                localType: local?.candidateType,
+                remoteType: remote?.candidateType,
+                protocol: local?.protocol
+              });
+            }
           }
-        }));
+        } catch (error) {
+          console.warn("[GDCapture] Could not read ICE diagnostics:", error);
+        }
       }
     };
     pc.onicegatheringstatechange = () => console.info("[GDCapture] ICE gathering:", pc.iceGatheringState);
+    pc.onicecandidateerror = (event) => console.warn("[GDCapture] ICE server error:", event.errorCode, event.errorText);
     pc.onicecandidate = (event) => {
       if (event.candidate) {
         publishIceCandidate(roomId, role, event.candidate)
@@ -381,9 +405,7 @@
       return;
     }
 
-    const pc = new RTCPeerConnection({
-      iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
-    });
+    const pc = new RTCPeerConnection(PEER_CONFIG);
     peerConnection = pc;
     localPeerRole = "host";
     pendingIceCandidates = [];
@@ -410,9 +432,7 @@
 
   async function startViewerPeer(roomId, offer) {
     if (peerConnection) return;
-    const pc = new RTCPeerConnection({
-      iceServers: [{ urls: "stun:stun.l.google.com:19302" }]
-    });
+    const pc = new RTCPeerConnection(PEER_CONFIG);
     peerConnection = pc;
     localPeerRole = "viewer";
     pendingIceCandidates = [];
@@ -428,17 +448,24 @@
       video.autoplay = true;
       video.muted = true;
       video.playsInline = true;
+      video.setAttribute("autoplay", "");
+      video.setAttribute("muted", "");
       video.setAttribute("playsinline", "");
       video.setAttribute("webkit-playsinline", "");
       video.classList.remove("hidden");
       $("playOverlay").classList.remove("hidden");
-      try {
-        await video.play();
-        $("playOverlay").classList.add("hidden");
-        status("Live video received and playing.");
-      } catch (error) {
-        status("Stream connected. Tap Play stream if video does not start automatically.");
-      }
+      const startPlayback = async () => {
+        try {
+          await video.play();
+          $("playOverlay").classList.add("hidden");
+          status("Live video received and playing.");
+        } catch (error) {
+          status("Stream connected. Tap Play stream if video does not start automatically.");
+        }
+      };
+      video.onloadedmetadata = startPlayback;
+      event.track.addEventListener("unmute", startPlayback, { once: true });
+      await startPlayback();
     };
 
     try {
