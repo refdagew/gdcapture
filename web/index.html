@@ -22,6 +22,8 @@
     .status { padding: 12px 14px; border-radius: 10px; background: #0d1426; color: #cbd5e1; overflow-wrap: anywhere; }
     .room { font: 700 20px ui-monospace, monospace; letter-spacing: .12em; color: #a5b4fc; }
     video, canvas { width: 100%; aspect-ratio: 16/9; background: #05070d; border-radius: 12px; margin-top: 16px; }
+    video:fullscreen, canvas:fullscreen { width: 100vw; height: 100vh; max-width: 100vw; max-height: 100vh; aspect-ratio: auto; object-fit: contain; margin: 0; border-radius: 0; background: #000; }
+    .media-controls { display: flex; justify-content: flex-end; margin-top: 8px; }
     .hidden { display: none; }
     footer { margin-top: 20px; color: #8190ad; font-size: 12px; }
   </style>
@@ -56,6 +58,7 @@
   <div id="status" class="status" role="status" aria-live="polite">Connecting to Firebase…</div>
   <video id="video" autoplay playsinline controls class="hidden"></video>
   <canvas id="preview" width="640" height="360" class="hidden" aria-label="Live Geometry Dash preview"></canvas>
+  <div class="media-controls"><button id="fullscreen" class="secondary" type="button">Fullscreen</button></div>
   <footer>GDCapture is in early development. Room coordination is enabled; live media playback will arrive in a later milestone.</footer>
 </main>
 
@@ -84,7 +87,8 @@
   let currentRoomId = null;
   let localSocket = null;
   let stopRoomListener = null;
-  let framePollTimer = null;
+  let framePollAnimationFrame = null;
+  let framePollInFlight = false;
   let framePollErrorShown = false;
   let peerConnection = null;
   let localCanvasStream = null;
@@ -96,6 +100,21 @@
   const previewContext = preview.getContext("2d", { alpha: false });
 
   function status(message) { $("status").textContent = message; }
+
+  $("fullscreen").addEventListener("click", async () => {
+    const target = $("video").classList.contains("hidden") ? preview : $("video");
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (target.requestFullscreen) {
+        await target.requestFullscreen();
+      } else {
+        status("Fullscreen is not supported by this browser.");
+      }
+    } catch (error) {
+      status("Could not enter fullscreen: " + error.message);
+    }
+  });
   function makeRoomCode() {
     return crypto.randomUUID().replaceAll("-", "").slice(0, 8).toUpperCase();
   }
@@ -187,10 +206,18 @@
         $("connectLocal").textContent = "Disconnect local server";
         status("WebSocket connected. Waiting for the first game frame…");
         localSocket.send(JSON.stringify({ type: "browser-test", message: "hello from the GDCapture viewer" }));
-        if (framePollTimer) clearInterval(framePollTimer);
+        if (framePollAnimationFrame) cancelAnimationFrame(framePollAnimationFrame);
         framePollErrorShown = false;
-        pollLocalFrame();
-        framePollTimer = setInterval(pollLocalFrame, 200);
+        const pollLoop = async () => {
+          if (!localSocket || localSocket.readyState !== WebSocket.OPEN) return;
+          if (!framePollInFlight) {
+            framePollInFlight = true;
+            try { await pollLocalFrame(); }
+            finally { framePollInFlight = false; }
+          }
+          framePollAnimationFrame = requestAnimationFrame(pollLoop);
+        };
+        pollLoop();
         if (currentRoomId) {
           getDoc(doc(db, "rooms", currentRoomId)).then((snapshot) => {
             if (snapshot.exists() && snapshot.data().viewerUid) startHostPeer(currentRoomId);
@@ -218,8 +245,8 @@
       };
       localSocket.onerror = () => status("Could not connect to localhost. Start the GDCapture Mac server first.");
       localSocket.onclose = () => {
-        if (framePollTimer) clearInterval(framePollTimer);
-        framePollTimer = null;
+        if (framePollAnimationFrame) cancelAnimationFrame(framePollAnimationFrame);
+        framePollAnimationFrame = null;
         $("connectLocal").textContent = "Connect local server";
         status("Local server disconnected.");
       };
@@ -336,7 +363,7 @@
     seenIceCandidates.clear();
     configurePeerConnection(pc, roomId, "host");
 
-    localCanvasStream = preview.captureStream(5);
+    localCanvasStream = preview.captureStream(60);
     localCanvasStream.getTracks().forEach((track) => pc.addTrack(track, localCanvasStream));
 
     try {
@@ -437,7 +464,7 @@
 
   window.addEventListener("beforeunload", () => {
     if (localSocket) localSocket.close();
-    if (framePollTimer) clearInterval(framePollTimer);
+    if (framePollAnimationFrame) cancelAnimationFrame(framePollAnimationFrame);
     if (stopRoomListener) stopRoomListener();
     closePeerConnection();
   });
