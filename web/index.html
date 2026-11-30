@@ -170,20 +170,13 @@
       return;
     }
 
-    // Chrome requires the first localhost request to be initiated by a user gesture.
+    // Start the first localhost fetch directly from this click so Chrome can show its permission prompt.
+    status("Checking browser permission to connect to your Mac…");
+    const permissionProbeSucceeded = await pollLocalFrame();
     const permissionState = await getLoopbackPermissionState();
-    if (permissionState === "denied") {
+    if (!permissionProbeSucceeded && permissionState === "denied") {
       status("Local network access is blocked for this site. Open the site settings beside the address bar, set Loopback network access to Allow, reload, and click Connect local server again.");
       return;
-    }
-    if (permissionState !== "granted") {
-      status("Requesting browser permission to connect to your Mac…");
-      const permissionProbeSucceeded = await pollLocalFrame();
-      const updatedPermissionState = await getLoopbackPermissionState();
-      if (!permissionProbeSucceeded && updatedPermissionState !== "granted") {
-        status("Chrome blocked access to your Mac. Allow Loopback network access for this site in the site settings beside the address bar, then click Connect local server again.");
-        return;
-      }
     }
 
     status("Connecting to GDCapture Server at ws://127.0.0.1:8765 …");
