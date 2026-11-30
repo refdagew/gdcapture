@@ -54,7 +54,8 @@
   </section>
 
   <div id="status" class="status" role="status" aria-live="polite">Connecting to Firebase…</div>
-  <video id="video" autoplay playsinline controls class="hidden"></video>\n  <canvas id="preview" width="640" height="360" class="hidden" aria-label="Live Geometry Dash preview"></canvas>
+  <video id="video" autoplay playsinline controls class="hidden"></video>
+  <canvas id="preview" width="640" height="360" class="hidden" aria-label="Live Geometry Dash preview"></canvas>
   <footer>GDCapture is in early development. Room coordination is enabled; live media playback will arrive in a later milestone.</footer>
 </main>
 
@@ -82,7 +83,11 @@
   const $ = (id) => document.getElementById(id);
   let currentRoomId = null;
   let localSocket = null;
-  let stopRoomListener = null;\n  let framePollTimer = null;\n  let framePollErrorShown = false;\n  const preview = $("preview");\n  const previewContext = preview.getContext("2d", { alpha: false });
+  let stopRoomListener = null;
+  let framePollTimer = null;
+  let framePollErrorShown = false;
+  const preview = $("preview");
+  const previewContext = preview.getContext("2d", { alpha: false });
 
   function status(message) { $("status").textContent = message; }
   function makeRoomCode() {
